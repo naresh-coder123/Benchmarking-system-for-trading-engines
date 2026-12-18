@@ -1,4 +1,4 @@
-package main
+package mock
 
 import (
 	"encoding/json"
@@ -17,7 +17,7 @@ var upgrader = websocket.Upgrader{
 // Order represents an incoming client order
 type Order struct {
 	OrderID   string  `json:"order_id"`
-	Side      string  `json:"side"`  // "BUY" or "SELL"
+	Side      string  `json:"side"` // "BUY" or "SELL"
 	Price     float64 `json:"price"`
 	Quantity  int     `json:"quantity"`
 	Timestamp int64   `json:"timestamp"`

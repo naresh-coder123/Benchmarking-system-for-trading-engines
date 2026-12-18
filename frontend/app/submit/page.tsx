@@ -47,6 +47,13 @@ export default function SubmitPage() {
             }
 
             const data = await res.json();
+
+            // Notify Submissions page that a new run was created (event-driven update)
+            if (typeof window !== 'undefined') {
+                localStorage.setItem('tradebench_latest_run_id', data.run_id);
+                window.dispatchEvent(new CustomEvent('tradebench:new_run', { detail: data }));
+            }
+
             setResponseMsg({
                 type: 'success',
                 text: `Submission dispatched successfully! Run ID: ${data.run_id} (Allocated Engine Port: ${data.expose_port})`,

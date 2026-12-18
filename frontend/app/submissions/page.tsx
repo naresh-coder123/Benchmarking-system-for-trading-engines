@@ -52,18 +52,35 @@ export default function SubmissionsPage() {
         }
     }, [token]);
 
+    // Fetch once when session is available
     useEffect(() => {
         if (token) {
             fetchSubmissions();
-            // Polling interval to automatically update in-progress runs
-            const interval = setInterval(() => {
-                fetchSubmissions();
-            }, 4000);
-            return () => clearInterval(interval);
         } else if (!authLoading) {
             setLoading(false);
         }
     }, [token, authLoading, fetchSubmissions]);
+
+    // Re-fetch only when a new run is created (event-driven instead of constant polling)
+    useEffect(() => {
+        const handleNewRun = () => {
+            fetchSubmissions();
+        };
+
+        const handleStorage = (e: StorageEvent) => {
+            if (e.key === 'tradebench_latest_run_id') {
+                fetchSubmissions();
+            }
+        };
+
+        window.addEventListener('tradebench:new_run', handleNewRun);
+        window.addEventListener('storage', handleStorage);
+
+        return () => {
+            window.removeEventListener('tradebench:new_run', handleNewRun);
+            window.removeEventListener('storage', handleStorage);
+        };
+    }, [fetchSubmissions]);
 
     const getStatusBadge = (status: string) => {
         switch (status.toUpperCase()) {

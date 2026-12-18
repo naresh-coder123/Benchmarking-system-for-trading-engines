@@ -1,0 +1,2989 @@
+{
+    "schema_version": "2.0",
+    "suite_name": "matching_engine_golden_tests",
+    "purpose": "Deterministic correctness tests for a price-time-priority limit order book and matching engine.",
+    "specification_assumptions": {
+        "sequence": "Operations are processed strictly in array order; no concurrent ordering ambiguity in this suite.",
+        "instrument": "All orders use the same instrument unless a test explicitly overrides it.",
+        "sides": [
+            "BUY",
+            "SELL"
+        ],
+        "order_types": [
+            "LIMIT",
+            "MARKET"
+        ],
+        "priority": "Best price first, then FIFO by acceptance sequence within a price level.",
+        "crossing": "A buy crosses when buy_price >= best_ask; a sell crosses when sell_price <= best_bid.",
+        "execution_price": "Each trade executes at the resting (maker) order's limit price. For market orders, the resting limit order sets the price.",
+        "partial_fills": "Orders may fill across multiple resting orders and price levels until filled or no eligible liquidity remains.",
+        "market_remainder": "Unfilled market-order quantity is cancelled immediately; it never rests on the book.",
+        "limit_remainder": "Unfilled limit-order quantity rests on the book.",
+        "cancel": "Cancel only the remaining open quantity of an active order. Fully filled, cancelled, rejected, or unknown IDs cannot be cancelled.",
+        "duplicate_order_id": "An order ID may be accepted only once per test. Reuse is rejected and must not mutate the original order.",
+        "validation": "Order ID must be non-empty; side and type must be supported; quantity must be a positive integer; LIMIT price must be a positive integer; MARKET orders omit price.",
+        "self_trade": "No self-trade prevention is assumed in this baseline suite. Add a separate policy-specific test if your exchange forbids self-trading.",
+        "acknowledgement_model": "Every operation produces one result. Accepted orders report ACCEPTED even if immediately filled; fills are listed separately. Implementations may adapt field names to their API.",
+        "book_snapshot": "Only remaining open limit-order quantity is shown. Orders are listed best-price-first and FIFO within a price level.",
+        "quantities_and_prices": "Integer units only; no fees, tick sizes, lot sizes, hidden orders, or time-in-force variants are modeled."
+    },
+    "result_contract": {
+        "input_order_timestamp": "Every NEW_ORDER has a deterministic ISO-8601 UTC timestamp ending in Z; timestamps increase in operation order within each test.",
+        "expected_output_fields": [
+            "order_id",
+            "status",
+            "matched_with",
+            "exec_price",
+            "exec_qty",
+            "remaining_qty",
+            "reason"
+        ],
+        "output_semantics": {
+            "one_row_per_fill": "Each fill of the incoming order creates one row, in execution order.",
+            "no_fill": "A no-fill order produces one row with matched_with=null, exec_price=null and exec_qty=0.",
+            "remaining_qty": "For limit orders, remaining quantity after that fill. Market-order remainder is cancelled and remaining_qty is 0.",
+            "cancellation": "Cancel operations produce CANCELLED or CANCEL_REJECTED rows.",
+            "reason": "Optional; present when useful for rejection or policy outcome."
+        }
+    },
+    "tests": [
+        {
+            "test_id": "T001",
+            "name": "empty_book",
+            "purpose": "An empty book accepts a valid limit order and leaves it resting.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:00.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 5
+                }
+            ]
+        },
+        {
+            "test_id": "T002",
+            "name": "non_crossing_orders",
+            "purpose": "Bid below ask does not trade.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 99,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:01.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 101,
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:01.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 5
+                },
+                {
+                    "order_id": "S1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 4
+                }
+            ]
+        },
+        {
+            "test_id": "T003",
+            "name": "exact_price_full_match",
+            "purpose": "Equal-priced incoming sell fully fills resting buy at resting price.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:02.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:02.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 5,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T004",
+            "name": "incoming_buy_crosses_ask",
+            "purpose": "Incoming buy limit crosses resting sell; execution uses resting sell price.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:03.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 105,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:03.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 3,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T005",
+            "name": "incoming_sell_crosses_bid",
+            "purpose": "Incoming sell limit crosses resting buy; execution uses resting buy price.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 105,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:04.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:04.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 105,
+                    "exec_qty": 3,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T006",
+            "name": "price_priority_asks",
+            "purpose": "Buy consumes the lowest ask first even if a worse-priced ask arrived earlier.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S_high",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 105,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:05.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S_low",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 101,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:05.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 110,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:05.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S_high",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S_low",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S_low",
+                    "exec_price": 101,
+                    "exec_qty": 2,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S_high",
+                    "exec_price": 105,
+                    "exec_qty": 1,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T007",
+            "name": "price_priority_bids",
+            "purpose": "Sell consumes the highest bid first.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B_low",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 98,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:06.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B_high",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 102,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:06.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 95,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:06.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B_low",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B_high",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "B_high",
+                    "exec_price": 102,
+                    "exec_qty": 2,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B_low",
+                    "exec_price": 98,
+                    "exec_qty": 1,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T008",
+            "name": "time_priority_same_price",
+            "purpose": "At one price, earlier resting order fills first.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:07.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:07.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:07.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B2",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B2",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T009",
+            "name": "partial_fill_resting_buy",
+            "purpose": "Incoming sell quantity is less than resting buy quantity.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 10,
+                        "timestamp": "2026-01-01T00:00:08.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:08.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 6
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 4,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T010",
+            "name": "partial_fill_incoming_limit_rests",
+            "purpose": "Incoming limit order partially matches then rests with remainder.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:09.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 105,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:09.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 3,
+                    "remaining_qty": 2
+                }
+            ]
+        },
+        {
+            "test_id": "T011",
+            "name": "multi_level_multi_fill",
+            "purpose": "One incoming buy fills multiple asks across price levels.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:10.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 101,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:10.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S3",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 103,
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:10.002Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 104,
+                        "quantity": 6,
+                        "timestamp": "2026-01-01T00:00:10.003Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S2",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S3",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 3
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 4
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S2",
+                    "exec_price": 101,
+                    "exec_qty": 3,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S3",
+                    "exec_price": 103,
+                    "exec_qty": 1,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T012",
+            "name": "market_buy_full_fill",
+            "purpose": "Market buy consumes asks until requested quantity is filled.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:11.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 102,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:11.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "M1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "BUY",
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:11.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S2",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "M1",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "M1",
+                    "status": "FILLED",
+                    "matched_with": "S2",
+                    "exec_price": 102,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T013",
+            "name": "market_buy_insufficient_liquidity",
+            "purpose": "Market buy fills available asks and cancels unfilled remainder.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:12.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "M1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "BUY",
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:12.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "M1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0,
+                    "reason": "UNFILLED_MARKET_REMAINDER_CANCELLED"
+                }
+            ]
+        },
+        {
+            "test_id": "T014",
+            "name": "market_sell_insufficient_liquidity",
+            "purpose": "Market sell fills available bids and cancels unfilled remainder.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:13.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "M1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "SELL",
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:13.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "M1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0,
+                    "reason": "UNFILLED_MARKET_REMAINDER_CANCELLED"
+                }
+            ]
+        },
+        {
+            "test_id": "T015",
+            "name": "market_order_no_liquidity",
+            "purpose": "Market order with empty opposite side produces no trade and does not rest.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "M1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "BUY",
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:14.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "M1",
+                    "status": "CANCELLED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "NO_LIQUIDITY"
+                }
+            ]
+        },
+        {
+            "test_id": "T016",
+            "name": "limit_order_cross_then_rest",
+            "purpose": "Incoming buy matches one ask and rests remaining quantity at its own limit.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 99,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:15.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:15.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 99,
+                    "exec_qty": 2,
+                    "remaining_qty": 3
+                }
+            ]
+        },
+        {
+            "test_id": "T017",
+            "name": "cancel_open_order",
+            "purpose": "Cancel removes an active order's full remaining quantity.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 7,
+                        "timestamp": "2026-01-01T00:00:16.000Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCELLED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T018",
+            "name": "cancel_partially_filled_order",
+            "purpose": "Cancel removes only the remainder of a partially filled order.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 7,
+                        "timestamp": "2026-01-01T00:00:17.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:17.001Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 3,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCELLED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T019",
+            "name": "cancel_unknown_order",
+            "purpose": "Cancelling an unknown ID is rejected and leaves the book unchanged.",
+            "operations": [
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "NOPE"
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "NOPE",
+                    "status": "CANCEL_REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "UNKNOWN_ORDER"
+                }
+            ]
+        },
+        {
+            "test_id": "T020",
+            "name": "cancel_filled_order",
+            "purpose": "A fully filled order cannot be cancelled.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:19.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:19.001Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCEL_REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "NO_REMAINING_QUANTITY"
+                }
+            ]
+        },
+        {
+            "test_id": "T021",
+            "name": "cancel_same_order_twice",
+            "purpose": "Second cancellation fails after the first cancellation removed the order.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:20.000Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCELLED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCEL_REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "NO_REMAINING_QUANTITY"
+                }
+            ]
+        },
+        {
+            "test_id": "T022",
+            "name": "duplicate_order_id",
+            "purpose": "Second use of an existing order ID is rejected without changing the original order.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:21.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 90,
+                        "quantity": 9,
+                        "timestamp": "2026-01-01T00:00:21.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "B1",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "DUPLICATE_ORDER_ID"
+                }
+            ]
+        },
+        {
+            "test_id": "T023",
+            "name": "zero_quantity_rejected",
+            "purpose": "Quantity must be positive.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B0",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 0,
+                        "timestamp": "2026-01-01T00:00:22.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B0",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_QUANTITY"
+                }
+            ]
+        },
+        {
+            "test_id": "T024",
+            "name": "negative_quantity_rejected",
+            "purpose": "Negative quantity is invalid.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "Bneg",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": -2,
+                        "timestamp": "2026-01-01T00:00:23.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "Bneg",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_QUANTITY"
+                }
+            ]
+        },
+        {
+            "test_id": "T025",
+            "name": "zero_limit_price_rejected",
+            "purpose": "Limit price must be positive.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B0",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 0,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:24.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B0",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_PRICE"
+                }
+            ]
+        },
+        {
+            "test_id": "T026",
+            "name": "negative_limit_price_rejected",
+            "purpose": "Negative limit price is invalid.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "Bneg",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": -1,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:25.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "Bneg",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_PRICE"
+                }
+            ]
+        },
+        {
+            "test_id": "T027",
+            "name": "missing_order_id_rejected",
+            "purpose": "Empty order ID is invalid.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:26.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_ORDER_ID"
+                }
+            ]
+        },
+        {
+            "test_id": "T028",
+            "name": "invalid_side_rejected",
+            "purpose": "Unsupported side is invalid.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "X1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "HOLD",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:27.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "X1",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_SIDE"
+                }
+            ]
+        },
+        {
+            "test_id": "T029",
+            "name": "invalid_order_type_rejected",
+            "purpose": "Unsupported order type is invalid.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "X1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "STOP",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:28.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "X1",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_ORDER_TYPE"
+                }
+            ]
+        },
+        {
+            "test_id": "T030",
+            "name": "market_order_with_price_rejected",
+            "purpose": "Baseline schema disallows a price on MARKET orders to avoid ambiguity.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "M1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:29.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "M1",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "MARKET_ORDER_MUST_NOT_HAVE_PRICE"
+                }
+            ]
+        },
+        {
+            "test_id": "T031",
+            "name": "limit_order_missing_price_rejected",
+            "purpose": "LIMIT order requires a positive price.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:30.000Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_PRICE"
+                }
+            ]
+        },
+        {
+            "test_id": "T032",
+            "name": "separate_instruments_do_not_match",
+            "purpose": "Orders in different instruments must never match.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "ABC",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:31.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:31.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "S1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                }
+            ]
+        },
+        {
+            "test_id": "T033",
+            "name": "cancel_oldest_fifo_order",
+            "purpose": "Cancelling the oldest order must not disturb FIFO order among remaining same-price orders.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:32.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:32.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B3",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:32.002Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:32.004Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B2",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B3",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCELLED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "B2",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B3",
+                    "exec_price": 100,
+                    "exec_qty": 1,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T034",
+            "name": "incoming_order_does_not_jump_fifo",
+            "purpose": "A newer order at the same price cannot jump ahead of older resting orders.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:33.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:33.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:33.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B2",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 1,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T035",
+            "name": "crosses_multiple_levels_and_rests",
+            "purpose": "Incoming limit buy sweeps eligible asks, then rests if quantity remains.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 98,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:34.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 99,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:34.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S3",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 102,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:34.002Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 6,
+                        "timestamp": "2026-01-01T00:00:34.003Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S2",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S3",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 5
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 98,
+                    "exec_qty": 1,
+                    "remaining_qty": 5
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S2",
+                    "exec_price": 99,
+                    "exec_qty": 2,
+                    "remaining_qty": 3
+                }
+            ]
+        },
+        {
+            "test_id": "T036",
+            "name": "sell_limit_stops_at_its_minimum_price",
+            "purpose": "Incoming sell cannot trade against bids below its limit price.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 98,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:35.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 95,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:35.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 97,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:35.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B2",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 3
+                },
+                {
+                    "order_id": "S1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 98,
+                    "exec_qty": 3,
+                    "remaining_qty": 2
+                }
+            ]
+        },
+        {
+            "test_id": "T037",
+            "name": "buy_limit_stops_at_its_maximum_price",
+            "purpose": "Incoming buy cannot trade against asks above its limit price.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 103,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:36.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 105,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:36.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 104,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:36.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S2",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 3
+                },
+                {
+                    "order_id": "B1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 103,
+                    "exec_qty": 3,
+                    "remaining_qty": 2
+                }
+            ]
+        },
+        {
+            "test_id": "T038",
+            "name": "large_quantity_partial_fill",
+            "purpose": "Large integer quantities remain exact without floating-point rounding.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 1000000000,
+                        "timestamp": "2026-01-01T00:00:37.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 999999999,
+                        "timestamp": "2026-01-01T00:00:37.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 999999999,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T039",
+            "name": "multiple_independent_price_levels",
+            "purpose": "Book snapshots preserve sorting and orders at distinct prices.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 99,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:38.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 101,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:38.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B3",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:38.002Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 110,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:38.003Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 105,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:38.004Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S3",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 107,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:38.005Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B2",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B3",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S2",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S3",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                }
+            ]
+        },
+        {
+            "test_id": "T040",
+            "name": "owner_id_does_not_change_price_time_priority",
+            "purpose": "Baseline permits self-trading; ownership does not alter FIFO matching.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:39.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:39.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T041",
+            "name": "cancel_does_not_cancel_other_order",
+            "purpose": "Cancelling one order ID leaves another order at the same level intact.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:40.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:40.001Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B2",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 3
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCELLED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T042",
+            "name": "market_order_does_not_rest_after_partial_fill",
+            "purpose": "A partially filled market order's remainder is cancelled, not added to book.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:41.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "M1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "BUY",
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:41.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "M1",
+                    "status": "PARTIALLY_FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 1,
+                    "remaining_qty": 0,
+                    "reason": "UNFILLED_MARKET_REMAINDER_CANCELLED"
+                }
+            ]
+        },
+        {
+            "test_id": "T043",
+            "name": "limit_order_same_side_does_not_cross",
+            "purpose": "Same-side orders do not trade with each other.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:42.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 110,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:42.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 120,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:42.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "B2",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "S1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                }
+            ]
+        },
+        {
+            "test_id": "T044",
+            "name": "cancel_after_rejection",
+            "purpose": "A rejected order must not become cancellable.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 0,
+                        "timestamp": "2026-01-01T00:00:43.000Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "INVALID_QUANTITY"
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCEL_REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "UNKNOWN_ORDER"
+                }
+            ]
+        },
+        {
+            "test_id": "T045",
+            "name": "trade_quantity_conservation",
+            "purpose": "Total traded quantity equals both sides' filled quantity for a single fully matched sequence.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:44.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 101,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:44.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "BUY",
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:44.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "S2",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 4,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S2",
+                    "exec_price": 101,
+                    "exec_qty": 1,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T046",
+            "name": "repeated_partial_fills_across_takers",
+            "purpose": "A resting order can be partially filled by multiple incoming orders while retaining its priority.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 10,
+                        "timestamp": "2026-01-01T00:00:45.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:45.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:45.002Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B3",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 5,
+                        "timestamp": "2026-01-01T00:00:45.003Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 3,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B2",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B3",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 5,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T047",
+            "name": "same_price_trade_uses_resting_price",
+            "purpose": "Incoming limit price improvement is not used as trade price when maker-price execution is specified.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:46.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 110,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:46.001Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "S1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "FILLED",
+                    "matched_with": "S1",
+                    "exec_price": 100,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T048",
+            "name": "market_sell_sweeps_bids_in_priority_order",
+            "purpose": "Market sell executes against best bid then next best bid.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 105,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:47.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 103,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:47.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B3",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 101,
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:47.002Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "M1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "MARKET",
+                        "side": "SELL",
+                        "quantity": 4,
+                        "timestamp": "2026-01-01T00:00:47.003Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B2",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "B3",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 4
+                },
+                {
+                    "order_id": "M1",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 105,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "M1",
+                    "status": "FILLED",
+                    "matched_with": "B2",
+                    "exec_price": 103,
+                    "exec_qty": 2,
+                    "remaining_qty": 0
+                }
+            ]
+        },
+        {
+            "test_id": "T049",
+            "name": "order_id_reuse_after_cancel_still_rejected",
+            "purpose": "IDs are unique for the lifetime of a test, even after cancellation.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:48.000Z"
+                    }
+                },
+                {
+                    "op": "CANCEL_ORDER",
+                    "order_id": "B1"
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 90,
+                        "quantity": 3,
+                        "timestamp": "2026-01-01T00:00:48.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "CANCELLED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0
+                },
+                {
+                    "order_id": "B1",
+                    "status": "REJECTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 0,
+                    "reason": "DUPLICATE_ORDER_ID"
+                }
+            ]
+        },
+        {
+            "test_id": "T050",
+            "name": "order_book_bid_ask_non_crossing_invariant",
+            "purpose": "After processing valid limit orders, no crossed book should remain; incoming orders should match or rest non-crossing.",
+            "operations": [
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "B1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "BUY",
+                        "price": 100,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:49.000Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S1",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 101,
+                        "quantity": 2,
+                        "timestamp": "2026-01-01T00:00:49.001Z"
+                    }
+                },
+                {
+                    "op": "NEW_ORDER",
+                    "order": {
+                        "order_id": "S2",
+                        "owner_id": "T1",
+                        "instrument": "XYZ",
+                        "type": "LIMIT",
+                        "side": "SELL",
+                        "price": 100,
+                        "quantity": 1,
+                        "timestamp": "2026-01-01T00:00:49.002Z"
+                    }
+                }
+            ],
+            "expected_output": [
+                {
+                    "order_id": "B1",
+                    "status": "ACCEPTED",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 1
+                },
+                {
+                    "order_id": "S1",
+                    "status": "OPEN",
+                    "matched_with": null,
+                    "exec_price": null,
+                    "exec_qty": 0,
+                    "remaining_qty": 2
+                },
+                {
+                    "order_id": "S2",
+                    "status": "FILLED",
+                    "matched_with": "B1",
+                    "exec_price": 100,
+                    "exec_qty": 1,
+                    "remaining_qty": 0
+                }
+            ]
+        }
+    ],
+    "notes": [
+        "Timestamps are synthetic test timestamps, not real wall-clock times.",
+        "Each output row describes the incoming operation. For a trade, matched_with is the resting maker order ID.",
+        "Multiple fills produce multiple rows for the same incoming order.",
+        "Output rows contain only order_id, status, matched_with, exec_price, exec_qty, remaining_qty, and optional reason.",
+        "The suite assumes price-time priority, resting-order-price execution, and immediate cancellation of unfilled market-order remainder.",
+        "Run deterministic correctness cases separately from concurrent performance stress tests."
+    ]
+}

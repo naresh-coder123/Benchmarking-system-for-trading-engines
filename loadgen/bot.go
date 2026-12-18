@@ -137,7 +137,7 @@ func runBot(ctx context.Context, id int, cfg Config, metrics *MetricsCollector, 
 	}
 }
 
-func streamMetricsToIngester(ctx context.Context, cfg Config, metrics *MetricsCollector) {
+func streamMetricsToIngester(stopChan <-chan struct{}, cfg Config, metrics *MetricsCollector) {
 	conn, err := grpc.Dial(cfg.IngesterAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		log.Printf("[gRPC] Connection to Ingester failed: %v", err)
@@ -146,7 +146,11 @@ func streamMetricsToIngester(ctx context.Context, cfg Config, metrics *MetricsCo
 	defer conn.Close()
 
 	client := pb.NewTelemetryIngesterClient(conn)
-	stream, err := client.StreamMetrics(ctx)
+	// Create context with extra grace period beyond benchmark duration so stream can cleanly half-close
+	streamCtx, cancel := context.WithTimeout(context.Background(), cfg.Duration+10*time.Second)
+	defer cancel()
+
+	stream, err := client.StreamMetrics(streamCtx)
 	if err != nil {
 		log.Printf("[gRPC] Metric stream creation failed for run %s: %v", cfg.RunID, err)
 		return
@@ -155,32 +159,44 @@ func streamMetricsToIngester(ctx context.Context, cfg Config, metrics *MetricsCo
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
+	sendSnapshot := func() {
+		metrics.mu.Lock()
+		hdrBlob, err := metrics.hist.Encode(hdrhistogram.V2CompressedEncodingCookieBase)
+		metrics.mu.Unlock()
+		if err != nil {
+			log.Printf("error encoding histogram: %v", err)
+		}
+
+		snapshot := &pb.MetricSnapshot{
+			RunId:            cfg.RunID,
+			TeamId:           cfg.TeamID,
+			WorkerId:         fmt.Sprintf("load-gen-%s", cfg.RunID[:8]),
+			TimestampNs:      time.Now().UnixNano(),
+			TotalSent:        metrics.totalSent.Load(),
+			TotalAcks:        metrics.totalAcks.Load(),
+			HdrHistogramBlob: hdrBlob,
+		}
+
+		if err := stream.Send(snapshot); err != nil {
+			log.Printf("[gRPC] Error sending telemetry snapshot: %v", err)
+		}
+	}
+
 	for {
 		select {
-		case <-ctx.Done():
-			_, _ = stream.CloseAndRecv()
+		case <-stopChan:
+			// Send final snapshot with all completed bot metrics
+			sendSnapshot()
+			// Cleanly close the client stream and receive the server's ack
+			ack, err := stream.CloseAndRecv()
+			if err != nil {
+				log.Printf("[gRPC] Stream close ack error: %v", err)
+			} else {
+				log.Printf("[gRPC] Stream closed cleanly: %s", ack.Message)
+			}
 			return
 		case <-ticker.C:
-			metrics.mu.Lock()
-			hdrBlob, err := metrics.hist.Encode(hdrhistogram.V2CompressedEncodingCookieBase)
-			metrics.mu.Unlock()
-			if err != nil {
-				log.Printf("error encoding histogram: %v", err)
-			}
-
-			snapshot := &pb.MetricSnapshot{
-				TeamId:           cfg.TeamID,
-				WorkerId:         fmt.Sprintf("load-gen-%s", cfg.RunID[:8]),
-				TimestampNs:      time.Now().UnixNano(),
-				TotalSent:        metrics.totalSent.Load(),
-				TotalAcks:        metrics.totalAcks.Load(),
-				HdrHistogramBlob: hdrBlob,
-			}
-
-			if err := stream.Send(snapshot); err != nil {
-				log.Printf("[gRPC] Error sending telemetry snapshot: %v", err)
-				return
-			}
+			sendSnapshot()
 		}
 	}
 }
@@ -188,24 +204,41 @@ func streamMetricsToIngester(ctx context.Context, cfg Config, metrics *MetricsCo
 // RunBenchmark is the exported function called directly by the Orchestrator
 func RunBenchmark(cfg Config) error {
 	metrics := NewMetricsCollector()
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Duration)
-	defer cancel()
+
+	// 1. Bot context closes exactly at duration limit
+	botCtx, botCancel := context.WithTimeout(context.Background(), cfg.Duration)
+	defer botCancel()
 
 	log.Printf("[Run: %s] Starting load test for team %s: %d workers, target ~%d TPS for %v...",
 		cfg.RunID, cfg.TeamID, cfg.NumWorkers, cfg.OrdersPerSec, cfg.Duration)
 
-	go streamMetricsToIngester(ctx, cfg, metrics)
+	// Coordination channels for graceful streaming shutdown
+	stopStreamChan := make(chan struct{})
+	streamDoneChan := make(chan struct{})
+
+	go func() {
+		streamMetricsToIngester(stopStreamChan, cfg, metrics)
+		close(streamDoneChan) // Signals that streamMetricsToIngester has completed CloseAndRecv()
+	}()
 
 	var wg sync.WaitGroup
 	startTime := time.Now()
 
+	// Launch workers bound to the strict timeout context
 	for i := 0; i < cfg.NumWorkers; i++ {
 		wg.Add(1)
-		go runBot(ctx, i, cfg, metrics, &wg)
+		go runBot(botCtx, i, cfg, metrics, &wg)
 	}
 
+	// 2. Wait for all load generation bots to stop executing
 	wg.Wait()
 	totalDuration := time.Since(startTime)
+
+	// 3. Signal streamMetricsToIngester to send final snapshot and close cleanly
+	close(stopStreamChan)
+
+	// 4. Wait for the background stream closure execution to finish cleanly
+	<-streamDoneChan
 
 	log.Printf("[Run: %s] Completed! Sent: %d, Acks: %d, Actual TPS: %.2f",
 		cfg.RunID, metrics.totalSent.Load(), metrics.totalAcks.Load(), float64(metrics.totalAcks.Load())/totalDuration.Seconds())

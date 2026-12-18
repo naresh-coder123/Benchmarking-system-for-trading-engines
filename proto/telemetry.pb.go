@@ -24,16 +24,15 @@ const (
 type MetricSnapshot struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	TeamId      string                 `protobuf:"bytes,1,opt,name=team_id,json=teamId,proto3" json:"team_id,omitempty"`
-	WorkerId    string                 `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	TimestampNs int64                  `protobuf:"varint,3,opt,name=timestamp_ns,json=timestampNs,proto3" json:"timestamp_ns,omitempty"`
-	TotalSent   uint64                 `protobuf:"varint,4,opt,name=total_sent,json=totalSent,proto3" json:"total_sent,omitempty"`
-	TotalAcks   uint64                 `protobuf:"varint,5,opt,name=total_acks,json=totalAcks,proto3" json:"total_acks,omitempty"`
+	RunId       string                 `protobuf:"bytes,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	WorkerId    string                 `protobuf:"bytes,3,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	TimestampNs int64                  `protobuf:"varint,4,opt,name=timestamp_ns,json=timestampNs,proto3" json:"timestamp_ns,omitempty"`
+	TotalSent   uint64                 `protobuf:"varint,5,opt,name=total_sent,json=totalSent,proto3" json:"total_sent,omitempty"`
+	TotalAcks   uint64                 `protobuf:"varint,6,opt,name=total_acks,json=totalAcks,proto3" json:"total_acks,omitempty"`
 	// Raw serialized binary representation of HdrHistogram
-	HdrHistogramBlob []byte `protobuf:"bytes,6,opt,name=hdr_histogram_blob,json=hdrHistogramBlob,proto3" json:"hdr_histogram_blob,omitempty"`
-	// Accuracy & Correctness
-	InvalidFills  uint64 `protobuf:"varint,7,opt,name=invalid_fills,json=invalidFills,proto3" json:"invalid_fills,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	HdrHistogramBlob []byte `protobuf:"bytes,7,opt,name=hdr_histogram_blob,json=hdrHistogramBlob,proto3" json:"hdr_histogram_blob,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *MetricSnapshot) Reset() {
@@ -73,6 +72,13 @@ func (x *MetricSnapshot) GetTeamId() string {
 	return ""
 }
 
+func (x *MetricSnapshot) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
 func (x *MetricSnapshot) GetWorkerId() string {
 	if x != nil {
 		return x.WorkerId
@@ -106,13 +112,6 @@ func (x *MetricSnapshot) GetHdrHistogramBlob() []byte {
 		return x.HdrHistogramBlob
 	}
 	return nil
-}
-
-func (x *MetricSnapshot) GetInvalidFills() uint64 {
-	if x != nil {
-		return x.InvalidFills
-	}
-	return 0
 }
 
 type IngestAck struct {
@@ -171,17 +170,17 @@ var File_proto_telemetry_proto protoreflect.FileDescriptor
 
 const file_proto_telemetry_proto_rawDesc = "" +
 	"\n" +
-	"\x15proto/telemetry.proto\x12\ttelemetry\"\xfa\x01\n" +
+	"\x15proto/telemetry.proto\x12\ttelemetry\"\xec\x01\n" +
 	"\x0eMetricSnapshot\x12\x17\n" +
-	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x1b\n" +
-	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12!\n" +
-	"\ftimestamp_ns\x18\x03 \x01(\x03R\vtimestampNs\x12\x1d\n" +
+	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x15\n" +
+	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x1b\n" +
+	"\tworker_id\x18\x03 \x01(\tR\bworkerId\x12!\n" +
+	"\ftimestamp_ns\x18\x04 \x01(\x03R\vtimestampNs\x12\x1d\n" +
 	"\n" +
-	"total_sent\x18\x04 \x01(\x04R\ttotalSent\x12\x1d\n" +
+	"total_sent\x18\x05 \x01(\x04R\ttotalSent\x12\x1d\n" +
 	"\n" +
-	"total_acks\x18\x05 \x01(\x04R\ttotalAcks\x12,\n" +
-	"\x12hdr_histogram_blob\x18\x06 \x01(\fR\x10hdrHistogramBlob\x12#\n" +
-	"\rinvalid_fills\x18\a \x01(\x04R\finvalidFills\"?\n" +
+	"total_acks\x18\x06 \x01(\x04R\ttotalAcks\x12,\n" +
+	"\x12hdr_histogram_blob\x18\a \x01(\fR\x10hdrHistogramBlob\"?\n" +
 	"\tIngestAck\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage2W\n" +
