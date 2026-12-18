@@ -36,8 +36,8 @@ app.post('/api/run', optionalAuth, handleSubmit); // Support both routes
 
 // 4. Submission Audit & Metrics
 app.get('/api/submissions', requireAuth, handleGetSubmissions);
-app.get('/api/submissions/:id', handleGetSubmissionDetails);
-app.get('/api/submissions/:id/metrics', handleGetRunMetrics);
+app.get('/api/submissions/:id', requireAuth, handleGetSubmissionDetails);
+app.get('/api/submissions/:id/metrics', requireAuth, handleGetRunMetrics);
 app.get('/api/status/:id', handleGetStatus);
 
 // 5. Leaderboard

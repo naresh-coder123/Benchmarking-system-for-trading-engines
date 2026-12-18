@@ -2,6 +2,15 @@
 
 import React, { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
+import {
+    ResponsiveContainer,
+    AreaChart,
+    Area,
+    XAxis,
+    YAxis,
+    CartesianGrid,
+    Tooltip,
+} from 'recharts';
 import '../globals.css';
 
 interface MetricPoint {
@@ -29,8 +38,6 @@ export default function LiveMonitorPage() {
     const [activeRunId, setActiveRunId] = useState<string>('—');
     const [totalSent, setTotalSent] = useState<number>(0);
     const [totalAcks, setTotalAcks] = useState<number>(0);
-
-    const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
     const startTimeRef = useRef<number | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
@@ -116,44 +123,21 @@ export default function LiveMonitorPage() {
         };
     }, []);
 
-    // Calculate dynamic ceiling for the sparkline chart
-    // X axis is real elapsed time (seconds). Starts at 0 on the left, fills rightwards,
-    // then scrolls once elapsed time exceeds the window.
+    // Sliding 30-second window for live chart
     const WINDOW_SEC = 30;
     const n = metricsHistory.length;
     const latestT = n ? metricsHistory[n - 1].t : 0;
     const xMax = Math.max(WINDOW_SEC, latestT);
     const xMin = xMax - WINDOW_SEC;
-    const visible = metricsHistory.filter((pt) => pt.t >= xMin);
-    const last = visible.length ? visible[visible.length - 1] : null;
+    const visible = metricsHistory
+        .filter((pt) => pt.t >= xMin)
+        .map((pt) => ({
+            ...pt,
+            label: `${pt.t.toFixed(1)}s`,
+        }));
 
     // Dynamic ceiling for the chart
     const maxGraphTPS = Math.max(4000, ...visible.map((pt) => pt.tps));
-
-    // Line chart geometry (SVG viewBox is 0..100 on both axes)
-    const xAt = (t: number) => ((t - xMin) / WINDOW_SEC) * 100;
-    const yAt = (tps: number) => 100 - Math.min(100, (tps / maxGraphTPS) * 100);
-    const linePath = visible
-        .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xAt(pt.t).toFixed(2)},${yAt(pt.tps).toFixed(2)}`)
-        .join(' ');
-    const areaPath =
-        visible.length > 1
-            ? `${linePath} L${xAt(visible[visible.length - 1].t).toFixed(2)},100 L${xAt(visible[0].t).toFixed(2)},100 Z`
-            : '';
-    const hoverPt = hoverIdx !== null ? visible[hoverIdx] ?? null : null;
-    const xTicks = Array.from({ length: 7 }, (_, i) => Math.round(xMin + (i * WINDOW_SEC) / 6));
-
-    const handleChartMove = (e: React.MouseEvent<HTMLDivElement>) => {
-        if (visible.length === 0) return;
-        const rect = e.currentTarget.getBoundingClientRect();
-        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-        const tHover = xMin + ratio * WINDOW_SEC;
-        let best = 0;
-        for (let i = 1; i < visible.length; i++) {
-            if (Math.abs(visible[i].t - tHover) < Math.abs(visible[best].t - tHover)) best = i;
-        }
-        setHoverIdx(best);
-    };
 
     const clearHistory = () => {
         startTimeRef.current = null;
@@ -267,9 +251,9 @@ export default function LiveMonitorPage() {
                 </div>
             </div>
 
-            {/* Telemetry Stream Sparkline */}
+            {/* Live Rolling TPS Stream (Recharts) */}
             <div className="bg-[#12151c] border border-[#262d3d] rounded-lg p-6 shadow-xl">
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-4 gap-2">
                     <div>
                         <h2 className="text-sm font-mono uppercase tracking-wider text-white">Live Rolling TPS Stream</h2>
                         <p className="text-xs text-[#94a3b8] mt-0.5">TPS vs. elapsed time, showing the latest 30 seconds of telemetry from the ingester.</p>
@@ -279,108 +263,73 @@ export default function LiveMonitorPage() {
                     </div>
                 </div>
 
-                <div className="flex h-56 w-full gap-2">
-                    {/* Y-axis labels */}
-                    <div className="flex flex-col justify-between text-[10px] font-mono text-[#94a3b8] text-right w-12 py-0.5">
-                        {[1, 0.75, 0.5, 0.25, 0].map((f) => (
-                            <span key={f}>{Math.round(maxGraphTPS * f).toLocaleString()}</span>
-                        ))}
+                {visible.length === 0 ? (
+                    <div className="h-72 w-full border border-[#262d3d] bg-[#0d0f14]/80 rounded flex flex-col items-center justify-center text-xs font-mono text-[#94a3b8] gap-2">
+                        <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping" />
+                        <span>Waiting for telemetry stream... Run a test from the Submit portal to see live traffic.</span>
                     </div>
-
-                    {/* Plot area */}
-                    <div
-                        className="relative flex-1 border-b border-l border-[#262d3d] bg-[#0d0f14]/80 rounded cursor-crosshair"
-                        onMouseMove={handleChartMove}
-                        onMouseLeave={() => setHoverIdx(null)}
-                    >
-                        {metricsHistory.length === 0 ? (
-                            <div className="w-full h-full flex flex-col items-center justify-center text-xs font-mono text-[#94a3b8] gap-2">
-                                <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping" />
-                                <span>Waiting for telemetry stream... Run a test from the Submit portal to see live traffic.</span>
-                            </div>
-                        ) : (
-                            <>
-                                {/* Horizontal gridlines */}
-                                {[25, 50, 75].map((p) => (
-                                    <div
-                                        key={p}
-                                        className="absolute left-0 right-0 border-t border-dashed border-[#262d3d]/70 pointer-events-none"
-                                        style={{ top: `${p}%` }}
-                                    />
-                                ))}
-
-                                <svg
-                                    className="absolute inset-0 w-full h-full overflow-visible pointer-events-none"
-                                    viewBox="0 0 100 100"
-                                    preserveAspectRatio="none"
-                                >
-                                    <defs>
-                                        <linearGradient id="tpsFill" x1="0" y1="0" x2="0" y2="1">
-                                            <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.35" />
-                                            <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
-                                        </linearGradient>
-                                    </defs>
-                                    {areaPath && <path d={areaPath} fill="url(#tpsFill)" />}
-                                    <path
-                                        d={linePath}
-                                        fill="none"
-                                        stroke="#60a5fa"
-                                        strokeWidth={2}
-                                        strokeLinejoin="round"
-                                        strokeLinecap="round"
-                                        vectorEffect="non-scaling-stroke"
-                                    />
-                                </svg>
-
-                                {/* Latest-point marker */}
-                                {hoverPt === null && last && (
-                                    <div
-                                        className="absolute w-2.5 h-2.5 rounded-full bg-blue-400 border-2 border-[#0d0f14] -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                                        style={{
-                                            left: `${xAt(last.t)}%`,
-                                            top: `${yAt(last.tps)}%`,
-                                        }}
-                                    />
-                                )}
-
-                                {/* Hover crosshair, dot and tooltip */}
-                                {hoverPt && hoverIdx !== null && (
-                                    <>
-                                        <div
-                                            className="absolute top-0 bottom-0 border-l border-slate-500/60 pointer-events-none"
-                                            style={{ left: `${xAt(hoverPt.t)}%` }}
-                                        />
-                                        <div
-                                            className="absolute w-2.5 h-2.5 rounded-full bg-blue-300 border-2 border-[#0d0f14] -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-                                            style={{ left: `${xAt(hoverPt.t)}%`, top: `${yAt(hoverPt.tps)}%` }}
-                                        />
-                                        <div
-                                            className={`absolute bg-[#181c25] text-white font-mono text-[11px] p-2 rounded shadow-lg border border-[#262d3d] whitespace-nowrap z-20 pointer-events-none ${xAt(hoverPt.t) > 75 ? '-translate-x-full -ml-3' : 'ml-3'
-                                                }`}
-                                            style={{
-                                                left: `${xAt(hoverPt.t)}%`,
-                                                top: `${Math.min(yAt(hoverPt.tps), 60)}%`,
-                                            }}
-                                        >
-                                            <div className="font-semibold text-blue-400">
-                                                {hoverPt.tps.toLocaleString(undefined, { maximumFractionDigits: 1 })} TPS
-                                            </div>
-                                            <div className="text-slate-300">p99: {hoverPt.p99Us.toFixed(2)} µs</div>
-                                            <div className="text-[#94a3b8] text-[10px]">t = {hoverPt.t.toFixed(1)} s · {hoverPt.time}</div>
-                                        </div>
-                                    </>
-                                )}
-                            </>
-                        )}
+                ) : (
+                    <div style={{ width: '100%', height: 288 }}>
+                        <ResponsiveContainer width="100%" height={288}>
+                            <AreaChart data={visible} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                                <defs>
+                                    <linearGradient id="liveTpsFill" x1="0" y1="0" x2="0" y2="1">
+                                        <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.35} />
+                                        <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                                    </linearGradient>
+                                </defs>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#262d3d" vertical={false} />
+                                <XAxis
+                                    dataKey="label"
+                                    stroke="#94a3b8"
+                                    tick={{ fontSize: 11, fontFamily: 'monospace' }}
+                                    tickLine={false}
+                                />
+                                <YAxis
+                                    stroke="#94a3b8"
+                                    domain={[0, maxGraphTPS]}
+                                    tick={{ fontSize: 11, fontFamily: 'monospace' }}
+                                    tickLine={false}
+                                    tickFormatter={(val: number) => val.toLocaleString()}
+                                />
+                                <Tooltip
+                                    contentStyle={{
+                                        backgroundColor: '#181c25',
+                                        borderColor: '#262d3d',
+                                        borderRadius: '8px',
+                                        fontFamily: 'monospace',
+                                        fontSize: '12px',
+                                        color: '#f8fafc',
+                                    }}
+                                    formatter={(value: any, _name: any, props: any) => {
+                                        const p99 = props?.payload?.p99Us;
+                                        return [
+                                            `${Number(value).toLocaleString(undefined, { maximumFractionDigits: 1 })} TPS${
+                                                p99 !== undefined ? ` (p99: ${Number(p99).toFixed(2)} µs)` : ''
+                                            }`,
+                                            'Throughput',
+                                        ];
+                                    }}
+                                    labelFormatter={(label, payload) => {
+                                        const timeStr = payload?.[0]?.payload?.time;
+                                        return `Elapsed: ${label}${timeStr ? ` · ${timeStr}` : ''}`;
+                                    }}
+                                />
+                                <Area
+                                    type="monotone"
+                                    dataKey="tps"
+                                    stroke="#60a5fa"
+                                    strokeWidth={2}
+                                    fillOpacity={1}
+                                    fill="url(#liveTpsFill)"
+                                    isAnimationActive={false}
+                                />
+                            </AreaChart>
+                        </ResponsiveContainer>
                     </div>
-                </div>
+                )}
 
-                <div className="ml-14 mt-2 flex justify-between text-[10px] font-mono text-[#94a3b8]">
-                    {xTicks.map((t) => (
-                        <span key={t}>{t}s</span>
-                    ))}
-                </div>
-                <div className="text-center text-[11px] font-mono text-[#94a3b8] mt-1">Time (seconds)</div>
+                <div className="text-center text-[11px] font-mono text-[#94a3b8] mt-2">Time (seconds)</div>
             </div>
         </div>
     );

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import '../globals.css';
 
@@ -18,6 +19,7 @@ interface SubmissionItem {
 }
 
 export default function SubmissionsPage() {
+    const router = useRouter();
     const { user, token, isAuthenticated, isLoading: authLoading } = useAuth();
     const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
     const [loading, setLoading] = useState(true);
@@ -230,12 +232,17 @@ export default function SubmissionsPage() {
                                     <th className="py-3.5 px-4 font-medium uppercase tracking-wider text-right">TPS</th>
                                     <th className="py-3.5 px-4 font-medium uppercase tracking-wider text-right">p99 Latency</th>
                                     <th className="py-3.5 px-4 font-medium uppercase tracking-wider text-right">Submitted At</th>
+                                    <th className="py-3.5 px-4 font-medium uppercase tracking-wider text-right">Analytics</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-[#262d3d]/60">
                                 {submissions.map((item) => (
-                                    <tr key={item.run_id} className="hover:bg-[#181c25]/50 transition-colors">
-                                        <td className="py-3 px-4 font-bold text-white">
+                                    <tr
+                                        key={item.run_id}
+                                        onClick={() => router.push(`/submissions/${encodeURIComponent(item.run_id)}`)}
+                                        className="hover:bg-[#181c25]/70 transition-colors cursor-pointer group"
+                                    >
+                                        <td className="py-3 px-4 font-bold text-white group-hover:text-blue-400 transition-colors">
                                             {item.run_id}
                                         </td>
                                         <td className="py-3 px-4 text-[#94a3b8] max-w-xs truncate" title={item.image}>
@@ -263,6 +270,15 @@ export default function SubmissionsPage() {
                                                 hour: '2-digit',
                                                 minute: '2-digit',
                                             })}
+                                        </td>
+                                        <td className="py-3 px-4 text-right">
+                                            <Link
+                                                href={`/submissions/${encodeURIComponent(item.run_id)}`}
+                                                onClick={(e) => e.stopPropagation()}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#181c25] group-hover:bg-blue-600/20 border border-[#262d3d] group-hover:border-blue-500/40 text-slate-300 group-hover:text-blue-400 transition-colors"
+                                            >
+                                                View &rarr;
+                                            </Link>
                                         </td>
                                     </tr>
                                 ))}
