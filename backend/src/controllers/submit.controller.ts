@@ -9,6 +9,41 @@ const SubmitSchema = z.object({
   image: z.string().optional(),
 });
 
+function normalizeDockerImage(raw?: string): string {
+  let s = (raw || '').trim();
+  if (!s) return 'mock-exchange:latest';
+
+  if (s.toLowerCase().startsWith('docker pull ')) {
+    s = s.slice('docker pull '.length).trim();
+  }
+
+  if (s.startsWith('http://') || s.startsWith('https://')) {
+    try {
+      const u = new URL(s);
+      if (u.host.toLowerCase().includes('hub.docker.com')) {
+        const parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/');
+        if (parts.length >= 3 && parts[0] === 'r') {
+          s = `${parts[1]}/${parts[2]}`;
+        } else if (parts.length >= 2 && parts[0] === '_') {
+          s = parts[1];
+        }
+      }
+    } catch {
+      // Keep original string if URL parsing fails
+    }
+  }
+
+  if (!s.includes('@')) {
+    const lastSlash = s.lastIndexOf('/');
+    const afterSlash = lastSlash >= 0 ? s.slice(lastSlash + 1) : s;
+    if (!afterSlash.includes(':')) {
+      s = `${s}:latest`;
+    }
+  }
+
+  return s;
+}
+
 export async function handleSubmit(req: Request, res: Response): Promise<void> {
   const parsed = SubmitSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -18,7 +53,7 @@ export async function handleSubmit(req: Request, res: Response): Promise<void> {
 
   const user = req.user;
   let teamId = (parsed.data.team_id || user?.team_id || 'anonymous').trim();
-  let image = (parsed.data.image || 'mock-exchange:latest').trim();
+  let image = normalizeDockerImage(parsed.data.image);
 
   let runId: string = '';
 

@@ -109,12 +109,12 @@ export default function SubmitPage() {
 
                     <div>
                         <label className="block text-xs font-mono uppercase tracking-wider text-[#94a3b8] mb-2">
-                            Docker Image URL (Registry)
+                            Docker Hub Image / URL
                         </label>
                         <input
                             type="text"
                             required
-                            placeholder="e.g., username/matching-engine:v1 or mock-exchange:latest"
+                            placeholder="e.g., username/matching-engine:v1 or https://hub.docker.com/r/username/repo"
                             value={dockerImage}
                             onChange={(e) => setDockerImage(e.target.value)}
                             className="w-full bg-[#090a0f] border border-[#262d3d] rounded px-4 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500 font-mono"

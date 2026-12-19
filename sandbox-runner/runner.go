@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -64,9 +65,13 @@ func (sr *SandboxRunner) StartSandbox(
 		return "", fmt.Errorf("run details cannot be nil")
 	}
 
-	image := strings.TrimSpace(rd.ImageURL)
+	image := normalizeImageRef(rd.ImageURL)
 	if image == "" {
 		image = DefaultImage
+	}
+
+	if err := sr.EnsureImage(ctx, image); err != nil {
+		return "", fmt.Errorf("prepare image %q: %w", image, err)
 	}
 
 	// Generate a unique container name for each run.
@@ -137,13 +142,98 @@ func (sr *SandboxRunner) StartSandbox(
 	}
 
 	fmt.Printf(
-		"[Sandbox] Started container %s (ID: %s), host port %s\n",
+		"[Sandbox] Started container %s (ID: %s), host port %d\n",
 		containerName,
-		resp.ID,
+		shortID(resp.ID),
 		rd.ExposePort,
 	)
 
 	return resp.ID, nil
+}
+
+// EnsureImage pulls the image from Docker Hub (or uses a local-only default image if already cached).
+func (sr *SandboxRunner) EnsureImage(ctx context.Context, image string) error {
+	if sr == nil || sr.cli == nil {
+		return fmt.Errorf("sandbox runner is not initialized")
+	}
+
+	// If it's the local default image and already exists locally, skip remote pull.
+	if image == DefaultImage {
+		if _, err := sr.cli.ImageInspect(ctx, image); err == nil {
+			fmt.Printf("[Sandbox] Using local image %s\n", image)
+			return nil
+		}
+	}
+
+	fmt.Printf("[Sandbox] Pulling image %s from registry...\n", image)
+	pullResp, err := sr.cli.ImagePull(ctx, image, client.ImagePullOptions{})
+	if err != nil {
+		// Fall back to local cache if already present on the Docker host
+		if _, inspectErr := sr.cli.ImageInspect(ctx, image); inspectErr == nil {
+			fmt.Printf("[Sandbox] Registry pull failed (%v); using locally cached image %s\n", err, image)
+			return nil
+		}
+		return fmt.Errorf("docker pull %s: %w", image, err)
+	}
+	defer pullResp.Close()
+
+	if err := pullResp.Wait(ctx); err != nil {
+		if _, inspectErr := sr.cli.ImageInspect(ctx, image); inspectErr == nil {
+			fmt.Printf("[Sandbox] Registry pull wait failed (%v); using locally cached image %s\n", err, image)
+			return nil
+		}
+		return fmt.Errorf("docker pull %s failed: %w", image, err)
+	}
+
+	fmt.Printf("[Sandbox] Successfully pulled image %s\n", image)
+	return nil
+}
+
+// normalizeImageRef converts Docker Hub web URLs or pasted commands into a valid Docker image reference.
+// Examples:
+//   - "https://hub.docker.com/r/alice/engine"      -> "alice/engine:latest"
+//   - "https://hub.docker.com/r/alice/engine/tags" -> "alice/engine:latest"
+//   - "https://hub.docker.com/_/nginx"             -> "nginx:latest"
+//   - "docker pull alice/engine:v1"                -> "alice/engine:v1"
+//   - "alice/engine"                               -> "alice/engine:latest"
+func normalizeImageRef(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+
+	// Strip pasted "docker pull " prefix
+	if strings.HasPrefix(strings.ToLower(s), "docker pull ") {
+		s = strings.TrimSpace(s[len("docker pull "):])
+	}
+
+	// Handle full Docker Hub HTTP(S) URLs
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		if u, err := url.Parse(s); err == nil && strings.Contains(strings.ToLower(u.Host), "hub.docker.com") {
+			parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+			if len(parts) >= 3 && parts[0] == "r" {
+				// /r/<namespace>/<repo>[/tags|...]
+				s = parts[1] + "/" + parts[2]
+			} else if len(parts) >= 2 && parts[0] == "_" {
+				// /_/<official-image>
+				s = parts[1]
+			}
+		}
+	}
+
+	// Ensure a default :latest tag when neither tag nor @digest is specified
+	if !strings.Contains(s, "@") {
+		lastSlash := strings.LastIndex(s, "/")
+		afterSlash := s
+		if lastSlash >= 0 {
+			afterSlash = s[lastSlash+1:]
+		}
+		if !strings.Contains(afterSlash, ":") {
+			s += ":latest"
+		}
+	}
+
+	return s
 }
 
 // WaitForReady waits until a TCP connection can be established.
